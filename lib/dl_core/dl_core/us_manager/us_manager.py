@@ -17,6 +17,7 @@ import attr
 import marshmallow
 
 from dl_api_commons.base_models import (
+    ProjectTenant,
     RequestContextInfo,
     TenantDef,
 )
@@ -28,6 +29,7 @@ from dl_configs.crypto_keys import (
 from dl_constants import (
     ConnectionType,
     MigrationStatus,
+    USEntryBranch,
 )
 from dl_core import exc
 from dl_core.base_models import (
@@ -41,6 +43,7 @@ from dl_core.base_models import (
 from dl_core.lifecycle.factory import DefaultEntryLifecycleManagerFactory
 from dl_core.united_storage_client import (
     USAuthContextBase,
+    USAuthContextRegular,
     UStorageClientBase,
 )
 from dl_core.us_connection import get_connection_class
@@ -128,6 +131,13 @@ class USManagerBase:
             else:
                 assert bi_context is conn_factory.req_ctx_info
 
+        if isinstance(bi_context.tenant, ProjectTenant) and (
+            not isinstance(us_auth_context, USAuthContextRegular)
+            or us_auth_context.tenant != bi_context.tenant
+            or us_auth_context.auth_data is not bi_context.auth_data
+        ):
+            raise exc.SourceAccessDeniedError("Project requests require the original user authorization")
+
         if crypto_keys_config is None:
             actual_crypto_keys_config = get_crypto_keys_config_from_env()
         else:
@@ -155,6 +165,39 @@ class USManagerBase:
         self._schema_migration_factory = schema_migration_factory
 
         self._retry_policy_factory = retry_policy_factory
+
+    @property
+    def _project(self) -> ProjectTenant | None:
+        tenant = self._bi_context.tenant
+        return tenant if isinstance(tenant, ProjectTenant) else None
+
+    def _project_entry_branch(
+        self, entry_id: str, branch: USEntryBranch, params: dict[str, str] | None
+    ) -> USEntryBranch:
+        project = self._project
+        if project is None:
+            return branch
+        if not project.allows_entry(entry_id) or (project.read_only and params and "revId" in params):
+            raise exc.SourceAccessDeniedError("Entry outside project grant")
+        # Some read endpoints request the latest saved revision for optimistic locking.
+        # A viewer can only use the published revision, including for metadata.
+        return USEntryBranch.published if project.read_only else branch
+
+    def _check_project_entry(self, entry_id: str, response: dict[str, Any]) -> None:
+        project = self._project
+        if project is None:
+            return
+        if (
+            response.get("tenantId") != project.project_id
+            or response.get("entryId") != entry_id
+            or not project.allows_entry(entry_id)
+            or (project.workbook_id is not None and response.get("workbookId") != project.workbook_id)
+            or (
+                project.read_only
+                and (not response.get("publishedId") or response["publishedId"] != response.get("revId"))
+            )
+        ):
+            raise exc.SourceAccessDeniedError("Unexpected project entry")
 
     def get_entry_buffer(self) -> USEntryBuffer:
         return self._loaded_entries

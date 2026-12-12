@@ -22,6 +22,7 @@ from aiohttp import web
 from requests import HTTPError
 
 from dl_api_commons.aiohttp.aiohttp_wrappers import RequiredResourceCommon
+from dl_api_commons.base_models import ProjectTenant
 from dl_api_lib import utils
 from dl_api_lib.api_common.data_serialization import (
     DataRequestResponseSerializer,
@@ -262,6 +263,17 @@ class DatasetDataBaseView(BaseView):
             return True
         return check_permission_on_entry(self.dataset, USPermissionKind.edit)
 
+    def _check_project_updates(self, req_model: DataRequestModel) -> None:
+        tenant = self.dl_request.rci.tenant
+        # The chart engine may add calculated fields. A viewer must never replace a
+        # source, connection, mandatory filter, or the underlying dataset definition.
+        if (
+            isinstance(tenant, ProjectTenant)
+            and tenant.read_only
+            and (req_model.get_dataset_data() is not None or not self._updates_only_fields(req_model.updates))
+        ):
+            raise web.HTTPForbidden(reason="Only chart field updates are allowed")
+
     async def _apply_updates_to_dataset(
         self,
         req_model: DataRequestModel,
@@ -424,6 +436,7 @@ class DatasetDataBaseView(BaseView):
         req_model: DataRequestModel,
     ) -> DatasetUpdateInfo:
         """Try take dataset from mutation cache to avoid double deserialization"""
+        self._check_project_updates(req_model)
         if self.dl_request.log_ctx_controller:
             self.dl_request.log_ctx_controller.put_to_context("dataset_id", self.dataset_id)
 
@@ -581,6 +594,7 @@ class DatasetDataBaseView(BaseView):
         req_model: DataRequestModel,
         enable_mutation_caching: bool = False,
     ) -> DatasetUpdateInfo:
+        self._check_project_updates(req_model)
         us_manager = self.dl_request.us_manager
 
         services_registry = self.dl_request.services_registry

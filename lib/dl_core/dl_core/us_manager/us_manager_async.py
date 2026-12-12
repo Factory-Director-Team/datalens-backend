@@ -212,12 +212,14 @@ class AsyncUSManager(USManagerBase):
         context_name: str | None = None,
         branch: USEntryBranch = USEntryBranch.published,
     ) -> dict[str, Any]:
+        branch = self._project_entry_branch(entry_id, branch, params)
         us_resp = await self._us_client.get_entry(
             entry_id,
             params=params,
             context_name=context_name,
             branch=branch,
         )
+        self._check_project_entry(entry_id, us_resp)
         return await self._migrate_response(us_resp)
 
     async def _migrate_response(self, us_resp: dict) -> dict:
@@ -437,6 +439,8 @@ class AsyncUSManager(USManagerBase):
             if connection_type is not None:
                 connection_cls = get_connection_class(connection_type)
 
+                if connection_cls.is_virtual and self._project is not None:
+                    raise exc.SourceAccessDeniedError("A project connection must be stored in United Storage")
                 if connection_cls.is_virtual:
                     conn = await connection_cls.async_create_virtual(
                         connection_id=conn_ref.conn_id,

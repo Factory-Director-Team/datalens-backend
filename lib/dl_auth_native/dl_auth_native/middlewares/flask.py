@@ -11,6 +11,10 @@ from dl_api_commons.flask.required_resources import (
     get_required_resources,
 )
 import dl_auth_native.middlewares.base as middlewares_base
+from dl_auth_native.project import (
+    allow_control_request,
+    valid_project_headers,
+)
 
 LOGGER = logging.getLogger(__name__)
 
@@ -21,15 +25,28 @@ class FlaskMiddleware(middlewares_base.BaseMiddleware):
         app.before_request(self.process)
 
     def process(self) -> None:
-        # TODO BI-6257 move tenant resolution into a separate middleware
-        temp_rci = dl_api_commons_flask_rci.ReqCtxInfoMiddleware.get_temp_rci()
-        dl_api_commons_flask_rci.ReqCtxInfoMiddleware.replace_temp_rci(
-            temp_rci.clone(
-                tenant=dl_api_commons_base_models.TenantCommon(is_data_export_enabled=True),
-            )
-        )
-
         required_resources = get_required_resources()
+        if self._multitenancy_enabled:
+            private = {
+                RequiredResourceCommon.ONLY_SERVICES_ALLOWED,
+                RequiredResourceCommon.PRIVATE_US_MANAGER,
+                RequiredResourceCommon.US_HEADERS_TOKEN,
+            }
+            if private.intersection(required_resources):
+                raise werkzeug_exceptions.Forbidden()
+            if RequiredResourceCommon.SKIP_AUTH in required_resources and flask.request.path.rstrip("/") not in {
+                "/api/v1/ping",
+                "/api/v1/unistat",
+                "/api/v1/metrics",
+            }:
+                raise werkzeug_exceptions.Forbidden()
+        else:
+            temp_rci = dl_api_commons_flask_rci.ReqCtxInfoMiddleware.get_temp_rci()
+            dl_api_commons_flask_rci.ReqCtxInfoMiddleware.replace_temp_rci(
+                temp_rci.clone(
+                    tenant=dl_api_commons_base_models.TenantCommon(is_data_export_enabled=True),
+                )
+            )
 
         if RequiredResourceCommon.SKIP_AUTH in required_resources:
             LOGGER.info("Auth was skipped due to SKIP_AUTH flag in target view")
@@ -57,6 +74,13 @@ class FlaskMiddleware(middlewares_base.BaseMiddleware):
         except self.UnauthorizedError as exc:
             LOGGER.info("Unauthorized: %s", exc.message)
             raise werkzeug_exceptions.Unauthorized(description=exc.message) from exc
+
+        tenant = auth_result.tenant
+        if isinstance(tenant, dl_api_commons_base_models.ProjectTenant) and (
+            not valid_project_headers(tenant, flask.request.headers)
+            or not allow_control_request(tenant, flask.request.method, flask.request.path, flask.request.args)
+        ):
+            raise werkzeug_exceptions.Forbidden()
 
         temp_rci = dl_api_commons_flask_rci.ReqCtxInfoMiddleware.get_temp_rci()
         dl_api_commons_flask_rci.ReqCtxInfoMiddleware.replace_temp_rci(
