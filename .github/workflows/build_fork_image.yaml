@@ -66,12 +66,16 @@ jobs:
           IMAGE_TAGS: ${{ steps.meta.outputs.tags }}
         run: |
           set -euo pipefail
-          # metadata-action отдаёт теги через перевод строки; bake требует их
-          # одной строкой через запятую — иначе повторные --set перезатирают друг друга.
-          TAGS_CSV=$(printf '%s\n' "${IMAGE_TAGS}" | grep -v '^$' | paste -sd, -)
-          ./run-project-bake "${BAKE_TARGET}" \
+          # Preserve metadata-action's list as a JSON array, including SHA-only releases.
+          TAG_FILE="$(mktemp "${RUNNER_TEMP}/api-tags.XXXXXX")"
+          trap 'rm -f "$TAG_FILE"' EXIT
+          jq -en --arg target "$BAKE_TARGET" --arg tags "$IMAGE_TAGS" '
+            ($tags | split("\n") | map(select(length > 0))) as $values |
+            if ($values | length) == 0 then error("missing image tags")
+            else {target: {($target): {tags: $values}}} end
+          ' > "$TAG_FILE"
+          ./run-project-bake "${BAKE_TARGET}" --file "$TAG_FILE" \
             --push \
             --set "*.platform=linux/amd64" \
             --set "*.cache-from=type=gha,scope=${BAKE_TARGET}" \
-            --set "*.cache-to=type=gha,mode=max,scope=${BAKE_TARGET}" \
-            --set "${BAKE_TARGET}.tags=${TAGS_CSV}"
+            --set "*.cache-to=type=gha,mode=max,scope=${BAKE_TARGET}"
