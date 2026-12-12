@@ -480,6 +480,17 @@ class AppSettingsOS(
     AppSettings,
 ):
     AUTH: dl_settings.TypedAnnotation[BaseAuthSettingsOS] | None = None
+    MULTITENANCY_ENABLED: bool = False
+
+    @pydantic.model_validator(mode="after")
+    def validate_project_auth(self) -> Self:
+        if self.MULTITENANCY_ENABLED and (
+            not isinstance(self.AUTH, NativeAuthSettingsOS)
+            or self.AUTH.JWT_ALGORITHM != "PS256"
+            or not self.AUTH.JWT_KEY
+        ):
+            raise ValueError("Project mode requires native authentication with a PS256 verification key")
+        return self
 
     fallback_env_keys = frozendict(
         {

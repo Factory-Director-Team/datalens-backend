@@ -52,9 +52,11 @@ jobs:
         uses: docker/metadata-action@030e881283bb7a6894de51c315a6bfe6a94e05cf # v6.0.0
         with:
           images: ${{ env.REGISTRY }}/${{ steps.owner.outputs.name }}/${{ matrix.image_name }}
+          # A coordinated pilot release can opt out of moving existing floating tags.
+          flavor: latest=false
           tags: |
-            type=raw,value=latest,enable={{is_default_branch}}
-            type=ref,event=branch
+            type=raw,value=latest,enable=${{ github.ref_name == github.event.repository.default_branch && !contains(github.event.head_commit.message, '[sha-only]') }}
+            type=ref,event=branch,enable=${{ !contains(github.event.head_commit.message, '[sha-only]') }}
             type=sha,format=short,prefix=sha-
 
       - name: Build and push
@@ -64,12 +66,16 @@ jobs:
           IMAGE_TAGS: ${{ steps.meta.outputs.tags }}
         run: |
           set -euo pipefail
-          # metadata-action отдаёт теги через перевод строки; bake требует их
-          # одной строкой через запятую — иначе повторные --set перезатирают друг друга.
-          TAGS_CSV=$(printf '%s\n' "${IMAGE_TAGS}" | grep -v '^$' | paste -sd, -)
-          ./run-project-bake "${BAKE_TARGET}" \
+          # Preserve metadata-action's list as a JSON array, including SHA-only releases.
+          TAG_FILE="$(mktemp "${RUNNER_TEMP}/api-tags.XXXXXX")"
+          trap 'rm -f "$TAG_FILE"' EXIT
+          jq -en --arg target "$BAKE_TARGET" --arg tags "$IMAGE_TAGS" '
+            ($tags | split("\n") | map(select(length > 0))) as $values |
+            if ($values | length) == 0 then error("missing image tags")
+            else {target: {($target): {tags: $values}}} end
+          ' > "$TAG_FILE"
+          ./run-project-bake "${BAKE_TARGET}" --file "$TAG_FILE" \
             --push \
             --set "*.platform=linux/amd64" \
             --set "*.cache-from=type=gha,scope=${BAKE_TARGET}" \
-            --set "*.cache-to=type=gha,mode=max,scope=${BAKE_TARGET}" \
-            --set "${BAKE_TARGET}.tags=${TAGS_CSV}"
+            --set "*.cache-to=type=gha,mode=max,scope=${BAKE_TARGET}"

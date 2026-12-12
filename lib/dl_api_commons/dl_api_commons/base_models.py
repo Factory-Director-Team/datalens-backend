@@ -185,6 +185,33 @@ class TenantCommon(TenantDef):
         return "common"
 
 
+@attr.s(frozen=True, kw_only=True)
+class ProjectTenant(TenantCommon):
+    """Per-request context from a verified project JWT. No ambient current-project state."""
+
+    project_id: str = attr.ib()
+    role: str = attr.ib()
+    workbook_id: str | None = attr.ib(default=None)
+    entry_ids: frozenset[str] = attr.ib(factory=frozenset)
+    is_data_export_enabled: bool = attr.ib(default=False)
+
+    @property
+    def read_only(self) -> bool:
+        return self.role == "datalens.viewer" or self.workbook_id is not None
+
+    def allows_entry(self, entry_id: str) -> bool:
+        return self.workbook_id is None or entry_id in self.entry_ids
+
+    def get_outbound_tenancy_headers(self) -> dict[dl_constants.DLHeaders, str]:
+        headers: dict[dl_constants.DLHeaders, str] = {dl_constants.DLHeadersCommon.TENANT_ID: self.project_id}
+        if self.workbook_id is not None:
+            headers[dl_constants.DLHeadersCommon.WORKBOOK_ID] = self.workbook_id
+        return headers
+
+    def get_tenant_id(self) -> str:
+        return self.project_id
+
+
 @attr.s(frozen=True)
 class FeatureFlags:
     """Temporary feature flags."""

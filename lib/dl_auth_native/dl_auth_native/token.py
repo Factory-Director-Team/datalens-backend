@@ -6,6 +6,7 @@ import jwt
 import pydantic
 
 import dl_auth_native.exc as dl_auth_native_exc
+from dl_auth_native.project import ProjectGrant
 import dl_pydantic
 
 
@@ -14,6 +15,7 @@ class Payload:
     user_id: str = attr.ib()
     expires_at: datetime.datetime = attr.ib()
     roles: list[str] = attr.ib(factory=list)
+    grant: ProjectGrant | None = attr.ib(default=None, repr=False)
 
 
 class PayloadSchema(dl_pydantic.BaseModel):
@@ -49,6 +51,7 @@ class DecoderProtocol(typing.Protocol):
 class Decoder:
     _key: str = attr.ib(repr=False)
     _algorithms: list[str] = attr.ib()
+    _multitenancy_enabled: bool = attr.ib(default=False)
 
     def decode(self, token: str) -> Payload:
         try:
@@ -57,15 +60,16 @@ class Decoder:
             raise DecodeError("Invalid signature") from exc
         except jwt.exceptions.ExpiredSignatureError as exc:
             raise DecodeError("Expired signature") from exc
-        except jwt.exceptions.InvalidTokenError as exc:
+        except (jwt.exceptions.InvalidTokenError, ValueError, TypeError) as exc:
             raise DecodeError("Invalid token") from exc
 
         try:
-            payload = PayloadSchema(**raw_payload)
-        except pydantic.ValidationError as exc:
+            grant = ProjectGrant.model_validate(raw_payload) if self._multitenancy_enabled else None
+            payload = PayloadSchema(**raw_payload).to_dataclass()
+        except (pydantic.ValidationError, ValueError, OSError, OverflowError) as exc:
             raise ValidationError("Invalid payload") from exc
 
-        return payload.to_dataclass()
+        return attr.evolve(payload, grant=grant) if grant else payload
 
 
 __all__ = [

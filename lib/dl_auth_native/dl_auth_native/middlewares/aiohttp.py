@@ -11,6 +11,10 @@ from dl_api_commons.aiohttp.required_resources import (
 )
 import dl_api_commons.base_models as dl_api_commons_base_models
 import dl_auth_native.middlewares.base as middlewares_base
+from dl_auth_native.project import (
+    allow_data_request,
+    valid_project_headers,
+)
 
 LOGGER = logging.getLogger(__name__)
 
@@ -24,14 +28,24 @@ class AioHTTPMiddleware(middlewares_base.BaseMiddleware):
             app_request: dl_api_commons_aiohttp_aiohttp_wrappers.DLRequestBase,
             handler: aiohttp_typedefs.Handler,
         ) -> aiohttp_web.StreamResponse:
-            # TODO BI-6257: Resolve tenant before auth
-            temp_rci = app_request.temp_rci
-            temp_rci_with_tenant = temp_rci.clone(
-                tenant=dl_api_commons_base_models.TenantCommon(),
-            )
-            app_request.replace_temp_rci(temp_rci_with_tenant)
-
+            request = app_request.request
             required_resources = get_required_resources(app_request)
+            if self._multitenancy_enabled:
+                if {RequiredResourceCommon.SERVICE_US_MANAGER, RequiredResourceCommon.MASTER_KEY}.intersection(
+                    required_resources
+                ):
+                    raise aiohttp_web.HTTPForbidden()
+                if RequiredResourceCommon.SKIP_AUTH in required_resources and request.path.rstrip("/") not in {
+                    "/ping",
+                    "/ping_ready",
+                    "/metrics",
+                    "/unistat",
+                }:
+                    raise aiohttp_web.HTTPForbidden()
+            else:
+                app_request.replace_temp_rci(
+                    app_request.temp_rci.clone(tenant=dl_api_commons_base_models.TenantCommon())
+                )
 
             if RequiredResourceCommon.SKIP_AUTH in required_resources:
                 LOGGER.info("Auth was skipped due to SKIP_AUTH flag in target view")
@@ -44,6 +58,13 @@ class AioHTTPMiddleware(middlewares_base.BaseMiddleware):
             except self.UnauthorizedError as exc:
                 LOGGER.info("Unauthorized: %s", exc.message)
                 raise aiohttp_web.HTTPUnauthorized(reason=exc.message) from exc
+
+            tenant = auth_result.tenant
+            if isinstance(tenant, dl_api_commons_base_models.ProjectTenant) and (
+                not valid_project_headers(tenant, request.headers)
+                or not allow_data_request(tenant, request.method, request.path, request.query)
+            ):
+                raise aiohttp_web.HTTPForbidden()
 
             app_request.replace_temp_rci(
                 app_request.temp_rci.clone(

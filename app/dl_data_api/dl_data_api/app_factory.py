@@ -98,6 +98,15 @@ class StandaloneDataApiAppFactory(
             *self._settings.EXTRA_CA_FILE_PATHS,
         )
 
+        if self._settings.MULTITENANCY_ENABLED and (
+            self._settings.CACHES_ON
+            or self._settings.MUTATIONS_CACHES_ON
+            or self._settings.CACHE_INVALIDATION.ENABLED
+            or self._settings.RQE_CACHES_ON
+            or not self._settings.RQE_FORCE_OFF
+        ):
+            raise ValueError("Project mode requires database execution with result and mutation caches disabled")
+
         conn_opts_factory = ConnOptionsMutatorsFactory()
         sr_factory = self.get_sr_factory(
             settings=self._settings,
@@ -141,7 +150,10 @@ class StandaloneDataApiAppFactory(
             master_token_authorization_enabled=self._settings.US_CLIENT.MASTER_TOKEN_AUTHORIZATION_ENABLED,
         )
 
-        if self._settings.AUTH is not None and self._settings.AUTH == "NONE":
+        if self._settings.MULTITENANCY_ENABLED:
+            # There is no master-token fallback in a user-scoped request.
+            usm_middleware_list = [us_manager_middleware(**common_us_kw)]
+        elif self._settings.AUTH is not None and self._settings.AUTH == "NONE":
             usm_middleware_list = [
                 service_us_manager_middleware(
                     us_manager_factory_class=self.private_us_manager_factory_class,
@@ -240,6 +252,7 @@ class StandaloneDataApiAppFactory(
             settings=dl_auth_native.MiddlewareSettings(
                 decoder_key=settings.JWT_KEY,
                 decoder_algorithms=[settings.JWT_ALGORITHM],
+                multitenancy_enabled=self._settings.MULTITENANCY_ENABLED,
             )
         )
         LOGGER.info("Native auth middleware is set up")

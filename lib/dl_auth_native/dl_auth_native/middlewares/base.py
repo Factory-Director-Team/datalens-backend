@@ -42,6 +42,7 @@ class MiddlewareSettings:
     decoder_key: str = attr.ib(repr=False)
     decoder_algorithms: list[str] = attr.ib()
     master_token: str | None = attr.ib(default=None, repr=False)
+    multitenancy_enabled: bool = attr.ib(default=False)
 
 
 @attr.s()
@@ -50,6 +51,7 @@ class BaseMiddleware:
     _user_access_header_key: str = attr.ib(default=dl_constants.DLHeadersCommon.AUTHORIZATION_TOKEN)
     _token_type: str = attr.ib(default="Bearer")
     _master_token: str | None = attr.ib(default=None, repr=False)
+    _multitenancy_enabled: bool = attr.ib(default=False, kw_only=True)
     _service_auth_header_key: str = attr.ib(default=dl_constants.DLHeadersCommon.US_MASTER_TOKEN)
 
     @classmethod
@@ -57,11 +59,13 @@ class BaseMiddleware:
         token_decoder = token.Decoder(
             key=settings.decoder_key,
             algorithms=settings.decoder_algorithms,
+            multitenancy_enabled=settings.multitenancy_enabled,
         )
 
         return cls(
             token_decoder=token_decoder,
             master_token=settings.master_token,
+            multitenancy_enabled=settings.multitenancy_enabled,
         )
 
     @attr.s(frozen=True)
@@ -86,9 +90,15 @@ class BaseMiddleware:
         except token.TokenError as exc:
             raise self.UnauthorizedError(f"Invalid user access token: {exc.message}") from exc
 
+        tenant = dl_api_commons.TenantCommon()
+        if self._multitenancy_enabled:
+            if payload.grant is None:
+                raise self.UnauthorizedError("Missing project grant")
+            tenant = payload.grant.tenant()
+
         return AuthResult(
             user_id=payload.user_id,
-            tenant=dl_api_commons.TenantCommon(),
+            tenant=tenant,
             auth_data=AuthData(
                 user_access_token=user_access_token,
                 token_type=self._token_type,

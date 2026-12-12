@@ -338,12 +338,14 @@ class SyncUSManager(USManagerBase):
         context_name: str | None = None,
         branch: USEntryBranch = USEntryBranch.published,
     ) -> dict[str, Any]:
+        branch = self._project_entry_branch(entry_id, branch, params)
         us_resp = self._us_client.get_entry(
             entry_id,
             params=params,
             context_name=context_name,
             branch=branch,
         )
+        self._check_project_entry(entry_id, us_resp)
         return self._migrate_response(us_resp)
 
     def _migrate_response(self, us_resp: dict) -> dict:
@@ -383,6 +385,8 @@ class SyncUSManager(USManagerBase):
     ) -> Generator[_ENTRY_TV, None, None]:
         entry_cls_scope = entry_cls.scope if entry_cls is not None else None
         entry_cls_type = entry_cls.type_ if entry_cls is not None else None
+        if self._project is not None and (all_tenants or self._project.workbook_id is not None):
+            raise exc.SourceAccessDeniedError("Collection lookup outside project grant")
         if all_tenants and include_data:
             # Not supported; see _req_data_iter_entries
             raise ValueError("all_tenants and include_data cannot both be True")
@@ -558,6 +562,8 @@ class SyncUSManager(USManagerBase):
             if connection_type is not None:
                 connection_cls = get_connection_class(connection_type)
 
+                if connection_cls.is_virtual and self._project is not None:
+                    raise exc.SourceAccessDeniedError("A project connection must be stored in United Storage")
                 if connection_cls.is_virtual:
                     conn = connection_cls.sync_create_virtual(
                         connection_id=conn_ref.conn_id,
